@@ -31,7 +31,6 @@ jobs:
         id: version
         run: |
           cargo set-version --bump ${{ inputs.bump }}
-          (cd jsr && npm version ${{ inputs.bump }} --no-git-tag-version)
           echo "version=$(cargo metadata --no-deps --format-version=1 | jq -r '.packages[] | select(.name == "creator") | .version')" >> "$GITHUB_OUTPUT"
 
       - uses: IAreKyleW00t/verified-bot-commit@v2.3.3

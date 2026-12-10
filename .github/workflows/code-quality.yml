@@ -15,16 +15,12 @@ jobs:
       - uses: oven-sh/setup-bun@v2
       - name: Install
         run: bun install --frozen-lockfile
-      - name: Install jsr
-        working-directory: jsr
-        run: bun install --frozen-lockfile
       - parallel:
           - name: Check formatting
             run: bun run fmt --check
           - name: Lint
             run: bun run lint
           - name: Type check
-            working-directory: jsr
             run: bun run check
 
   rust-code-quality:

@@ -5,7 +5,7 @@
   "scripts": {
     "fmt": "oxfmt -c .oxfmtrc.json",
     "lint": "oxlint -c .oxlintrc.json",
-    "check": "tsc --noEmit && cd jsr && bun check"
+    "check": "tsc --noEmit"
   },
   "devDependencies": {
     "@types/node": "^26.6.11",

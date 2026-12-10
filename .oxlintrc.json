@@ -4,5 +4,5 @@
     "no-debugger": "off",
     "typescript/no-explicit-any": "off"
   },
-  "ignorePatterns": ["node_modules", "templates/**"]
+  "ignorePatterns": ["node_modules"]
 }
