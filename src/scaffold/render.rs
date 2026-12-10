@@ -404,7 +404,7 @@ const MODULE_THEME_CSS: &str = include_str!("../../templates/modules/theme/index
 
 const PROJECT_PACKAGE_JSON: &str = include_str!("../../templates/package.json");
 const PROJECT_VAULT_JSON: &str = include_str!("../../templates/vault.json");
-const PROJECT_GITIGNORE: &str = include_str!("../../templates/.gitignore");
+const PROJECT_GITIGNORE: &str = include_str!("../../templates/gitignore");
 const PROJECT_EDITORCONFIG: &str = include_str!("../../templates/.editorconfig");
 const PROJECT_TSCONFIG_JSON: &str = include_str!("../../templates/tsconfig.json");
 const PROJECT_OXFMTRC_JSON: &str = include_str!("../../templates/.oxfmtrc.json");

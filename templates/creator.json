@@ -1,0 +1,3 @@
+{
+  "bin": {{ CREATOR_BIN_JSON }}
+}
