@@ -12,15 +12,15 @@ jobs:
       contents: read
     steps:
       - uses: actions/checkout@v7
-      - uses: denoland/setup-deno@v2
+      - uses: oven-sh/setup-bun@v2
       - parallel:
           - name: Check formatting
-            run: deno run -A npm:oxfmt --check
+            run: bun run fmt --check
           - name: Lint
-            run: deno run -A npm:oxlint --deny-warnings
+            run: bun run lint
           - name: Type check
             working-directory: jsr
-            run: deno check
+            run: bun run check
 
   rust-code-quality:
     runs-on: ubuntu-latest

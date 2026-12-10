@@ -1,0 +1,26 @@
+{
+  "name": "{{ MODULE_NAME }}",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "bun run scripts/build.ts",
+    "watch": "bun run scripts/watch.ts",
+    "enable": "bun run scripts/enable.ts",
+    "disable": "bun run scripts/disable.ts",
+    "dev": "bun run scripts/dev.ts",
+    "release": "bun run scripts/release.ts",
+    "fmt": "oxfmt -c .oxfmtrc.json",
+    "lint": "oxlint -c .oxlintrc.json",
+    "check": "tsc --noEmit"
+  },
+  "devDependencies": {
+    "@spicetify/types": "^0.1.0",
+    "@types/node": "^26.6.11",
+    "@types/react": "19.3.3",
+    "@types/react-dom": "19.3.0",
+    "oxfmt": "^0.80.0",
+    "oxlint": "^1.95.0",
+    "typescript": "^7.0.2"
+  },
+  "packageManager": "bun@1.4.4"
+}

@@ -1,3 +1,3 @@
-import type { ModuleInstance } from "/hooks/module.ts";
+import type { LoadContext } from "/hooks/module.ts";
 
-export default async function (_mod: ModuleInstance) {}
+export default async function (_context: LoadContext) {}

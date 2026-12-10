@@ -16,11 +16,16 @@ pub fn read_json_value(path: &Path) -> Result<serde_json::Value> {
 }
 
 pub fn write_text(path: &Path, contents: &str) -> Result<()> {
-    ensure_parent(path)?;
-    fs::write(path, contents).map_err(|source| Error::io(path, source))
+    write_bytes(path, contents.as_bytes())
 }
 
 pub fn write_bytes(path: &Path, bytes: &[u8]) -> Result<()> {
+    if let Ok(existing) = fs::read(path)
+        && existing == bytes
+    {
+        return Ok(());
+    }
+
     ensure_parent(path)?;
     fs::write(path, bytes).map_err(|source| Error::io(path, source))
 }
@@ -56,10 +61,40 @@ pub fn normalize_slashes(path: &Path) -> String {
     path.to_string_lossy().replace('\\', "/")
 }
 
+pub fn path_key(path: &Path) -> String {
+    let normalized = normalize_slashes(path);
+
+    if cfg!(windows) {
+        normalized.to_lowercase()
+    } else {
+        normalized
+    }
+}
+
+pub fn path_within(path: &Path, root: &Path) -> bool {
+    let mut root_key = path_key(root);
+
+    if !root_key.ends_with('/') {
+        root_key.push('/');
+    }
+
+    path_key(path).starts_with(&root_key)
+}
+
 pub fn unix_millis_now() -> u128 {
     use std::time::{SystemTime, UNIX_EPOCH};
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_millis())
         .unwrap_or(0)
+}
+
+pub fn line_column(source: &str, offset: usize) -> (usize, usize) {
+    let prefix = &source[..offset.min(source.len())];
+    let line = 1 + prefix.bytes().filter(|byte| *byte == b'\n').count();
+    let column = prefix
+        .rsplit('\n')
+        .next()
+        .map_or(1, |text| text.chars().count() + 1);
+    (line, column)
 }

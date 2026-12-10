@@ -1,36 +1,19 @@
-import { existsSync } from "node:fs";
-import { join, resolve } from "node:path";
+import { spawnSync } from "node:child_process";
 
-const args = Deno.args;
-const dirs = args.length > 0 ? args : ["modules"];
+import { creatorBin } from "./creator.ts";
+import { moduleDirs } from "./modules.ts";
 
-for (const dir of dirs) {
-  const absolute = resolve(dir);
-  if (!existsSync(join(absolute, "metadata.json"))) {
-    console.warn(`skipping ${dir}: no metadata.json`);
-    continue;
+const dirs = moduleDirs(process.argv.slice(2));
+if (dirs.length === 0) {
+  console.error("no modules with metadata.json found under modules/");
+  process.exit(1);
+}
+
+const result = spawnSync(
+  creatorBin(),
+  ["watch", "--modules", ...dirs, "--source-map", "--react-compiler"],
+  {
+    stdio: "inherit"
   }
-  console.log(`Watching ${dir}`);
-  const exit = await run("creator", [
-    "build",
-    "-i",
-    absolute,
-    "-o",
-    absolute,
-    "-c",
-    "classmap.json",
-    "-w",
-    "--dev",
-  ]);
-  if (exit !== 0) Deno.exit(exit);
-}
-
-async function run(command: string, args: string[]): Promise<number> {
-  const cmd = new Deno.Command(command, {
-    args,
-    stdout: "inherit",
-    stderr: "inherit",
-  });
-  const { code } = await cmd.output();
-  return code;
-}
+);
+process.exit(result.status ?? 1);

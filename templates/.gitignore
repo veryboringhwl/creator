@@ -1,4 +1,6 @@
 .swc/
-/deno.lock
+/bun.lockb
 
 /dist/
+
+creator.json

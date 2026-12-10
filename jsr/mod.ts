@@ -6,7 +6,7 @@ import { join } from "node:path";
 import process from "node:process";
 import { fileURLToPath } from "node:url";
 
-import config from "./deno.json" with { type: "json" };
+import config from "./package.json" with { type: "json" };
 
 const VERSION = config.version;
 
@@ -34,7 +34,7 @@ function cacheRoot(): string {
   const home = homedir();
 
   if (process.platform === "win32") {
-    const localAppData = process.env.LOCALAPPDATA;
+    const localAppData = process.env["LOCALAPPDATA"];
     if (localAppData) return join(localAppData, "Spicetify", "creator");
   }
 
@@ -42,7 +42,7 @@ function cacheRoot(): string {
     return join(home, "Library", "Caches", "Spicetify", "creator");
   }
 
-  const xdg = process.env.XDG_CACHE_HOME;
+  const xdg = process.env["XDG_CACHE_HOME"];
   return join(xdg ?? join(home, ".cache"), "Spicetify", "creator");
 }
 
@@ -95,7 +95,7 @@ async function ensureBinary(): Promise<string> {
     if (binRes.status === 404) {
       abort(
         `No binary found for ${name}.\n\n` +
-          `Ensure a GitHub Release tagged "creator-v${VERSION}" exists ` +
+          `Ensure a GitHub Release tagged "v${VERSION}" exists ` +
           `with the assets "${name}" and "${name}.sha256".\n` +
           `Expected URL: ${assetUrl}`
       );
@@ -107,7 +107,7 @@ async function ensureBinary(): Promise<string> {
   }
 
   const expectedSha = (await shaRes.text()).trim().split(/\s+/)[0];
-  if (!/^[0-9a-f]{64}$/.test(expectedSha)) {
+  if (!expectedSha || !/^[0-9a-f]{64}$/.test(expectedSha)) {
     abort(`sha256 manifest is malformed: ${expectedSha}`);
   }
 

@@ -11,15 +11,17 @@ use crate::core::{Error, Result};
 pub enum ModuleTemplate {
     CustomApp,
     Extension,
+    Theme,
 }
 
 impl ModuleTemplate {
-    pub const ALL: &'static [Self] = &[Self::CustomApp, Self::Extension];
+    pub const ALL: &'static [Self] = &[Self::CustomApp, Self::Extension, Self::Theme];
 
     pub fn label(self) -> &'static str {
         match self {
             Self::CustomApp => "custom-app    (TSX + React, .tsx)",
             Self::Extension => "extension     (plain TypeScript, .ts)",
+            Self::Theme => "theme         (CSS + style-smith, .ts)",
         }
     }
 }
@@ -30,7 +32,6 @@ pub struct CliNewOpts {
     pub author: Option<String>,
     pub description: Option<String>,
     pub template: Option<ModuleTemplate>,
-    pub biome: Option<bool>,
     pub dir: Option<PathBuf>,
     pub force: bool,
 }
@@ -41,7 +42,6 @@ struct ProjectOpts {
     author: String,
     description: String,
     template: ModuleTemplate,
-    biome: bool,
     dir: PathBuf,
     force: bool,
 }
@@ -62,8 +62,42 @@ pub fn run_new(opts: CliNewOpts) -> Result<()> {
 }
 
 fn is_modules_repo(cwd: &Path) -> bool {
-    cwd.join("deno.json").exists() && cwd.join("modules").is_dir()
-        || cwd.join("modules").join("deno.json").exists()
+    cwd.join("package.json").exists() && cwd.join("modules").is_dir()
+        || cwd.join("modules").join("package.json").exists()
+}
+
+fn validate_module_name(name: &str) -> Result<()> {
+    let valid = name
+        .chars()
+        .next()
+        .is_some_and(|c| c.is_ascii_lowercase() || c.is_ascii_digit())
+        && name
+            .chars()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-');
+    if !valid {
+        return Err(Error::Scaffold(format!(
+            "module name '{name}' must match ^[a-z0-9][a-z0-9-]*$"
+        )));
+    }
+    Ok(())
+}
+
+fn validate_modules_dir(dir: &Path) -> Result<()> {
+    use std::path::Component;
+    if dir.is_absolute()
+        || dir.components().any(|component| {
+            matches!(
+                component,
+                Component::Prefix(_) | Component::RootDir | Component::ParentDir
+            )
+        })
+    {
+        return Err(Error::Scaffold(format!(
+            "modules directory '{}' must be relative and stay inside the project",
+            dir.display()
+        )));
+    }
+    Ok(())
 }
 
 fn has_required_cli_args(opts: &CliNewOpts) -> bool {
@@ -74,19 +108,19 @@ fn build_from_cli(opts: CliNewOpts) -> Result<ProjectOpts> {
     let name = opts
         .name
         .ok_or_else(|| Error::Scaffold("--name is required in non-interactive mode".into()))?;
+    validate_module_name(&name)?;
     let author = opts.author.unwrap_or_else(guess_author);
     let template = opts
         .template
         .ok_or_else(|| Error::Scaffold("--template is required in non-interactive mode".into()))?;
-    let biome = opts.biome.unwrap_or(true);
     let dir = opts.dir.unwrap_or_else(|| PathBuf::from("modules"));
+    validate_modules_dir(&dir)?;
     let description = opts.description.unwrap_or_default();
     Ok(ProjectOpts {
         name,
         author,
         description,
         template,
-        biome,
         dir,
         force: opts.force,
     })
@@ -107,6 +141,7 @@ fn run_wizard(cwd: &Path, in_modules_repo: bool) -> Result<ProjectOpts> {
         .default(default_name.to_string())
         .interact_text()
         .map_err(|e| Error::Scaffold(e.to_string()))?;
+    validate_module_name(&name)?;
 
     let description: String = dialoguer::Input::new()
         .with_prompt("Description")
@@ -129,16 +164,6 @@ fn run_wizard(cwd: &Path, in_modules_repo: bool) -> Result<ProjectOpts> {
         .map_err(|e| Error::Scaffold(e.to_string()))?;
     let template = ModuleTemplate::ALL[template_idx];
 
-    let biome = if in_modules_repo {
-        false
-    } else {
-        dialoguer::Confirm::new()
-            .with_prompt("Include Biome config?")
-            .default(true)
-            .interact()
-            .map_err(|e| Error::Scaffold(e.to_string()))?
-    };
-
     let dir = if in_modules_repo {
         PathBuf::from("modules")
     } else {
@@ -149,13 +174,13 @@ fn run_wizard(cwd: &Path, in_modules_repo: bool) -> Result<ProjectOpts> {
             .map_err(|e| Error::Scaffold(e.to_string()))?;
         PathBuf::from(input)
     };
+    validate_modules_dir(&dir)?;
 
     Ok(ProjectOpts {
         name,
         author,
         description,
         template,
-        biome,
         dir,
         force: false,
     })
@@ -183,6 +208,7 @@ fn scaffold_module(opts: &ProjectOpts) -> Result<()> {
         write_text(&dest, &file.contents)?;
         println!("  + {}", dest.display());
     }
+    write_module_assets(&module_dir, opts)?;
     println!();
     println!(
         "Module \"{}\" created ({})",
@@ -216,11 +242,12 @@ fn scaffold_project(opts: &ProjectOpts) -> Result<()> {
         write_text(&dest, &file.contents)?;
         println!("  + {}", dest.display());
     }
+    write_module_assets(&module_dir, opts)?;
     println!();
     println!("Project \"{}\" created!", opts.name);
     println!();
     println!("  cd {}", opts.name);
-    println!("  deno task build");
+    println!("  bun run build");
     Ok(())
 }
 
@@ -228,6 +255,27 @@ fn scaffold_project(opts: &ProjectOpts) -> Result<()> {
 struct RenderedFile {
     path: PathBuf,
     contents: String,
+}
+
+fn write_module_assets(module_dir: &Path, opts: &ProjectOpts) -> Result<()> {
+    let assets = module_dir.join("assets");
+    fs::create_dir_all(&assets).map_err(|source| Error::io(&assets, source))?;
+    let preview = assets.join("preview.png");
+    fs::write(
+        &preview,
+        include_bytes!("../../templates/assets/preview.png"),
+    )
+    .map_err(|source| Error::io(&preview, source))?;
+    println!("  + {}", preview.display());
+
+    let readme = assets.join("README.md");
+    let contents = format!(
+        "# {}\n\n{}\n\nCreated by {}.\n",
+        opts.name, opts.description, opts.author
+    );
+    write_text(&readme, &contents)?;
+    println!("  + {}", readme.display());
+    Ok(())
 }
 
 fn render_module_files(opts: &ProjectOpts) -> Vec<RenderedFile> {
@@ -254,14 +302,18 @@ fn render_module_files(opts: &ProjectOpts) -> Vec<RenderedFile> {
 
 fn render_project_files(opts: &ProjectOpts) -> Vec<RenderedFile> {
     let env = create_env();
+    let creator_bin = std::env::current_exe()
+        .map(|path| path.to_string_lossy().to_string())
+        .unwrap_or_else(|_| "creator".to_string());
+    let creator_bin_json = serde_json::to_string(&creator_bin).expect("creator path is valid JSON");
     let ctx = context! {
         MODULE_NAME => &opts.name,
         AUTHOR => &opts.author,
         DESCRIPTION => &opts.description,
         CREATOR_VERSION => env!("CARGO_PKG_VERSION"),
-        BIOME => opts.biome,
+        CREATOR_BIN_JSON => creator_bin_json,
     };
-    let mut files: Vec<(&'static str, String)> = project_template_files()
+    let files: Vec<(&'static str, String)> = project_template_files()
         .into_iter()
         .map(|(path, src)| {
             let tmpl = env
@@ -271,13 +323,6 @@ fn render_project_files(opts: &ProjectOpts) -> Vec<RenderedFile> {
             (path, contents)
         })
         .collect();
-    if opts.biome {
-        let tmpl = env
-            .template_from_str(PROJECT_BIOME_JSON)
-            .expect("biome template compiles");
-        let contents = tmpl.render(ctx.clone()).expect("biome template renders");
-        files.push(("biome.json", contents));
-    }
     files
         .into_iter()
         .map(|(path, contents)| RenderedFile {
@@ -299,28 +344,40 @@ fn module_template_files(template: ModuleTemplate) -> Vec<(&'static str, &'stati
             ("metadata.json", MODULE_CUSTOM_APP_METADATA),
             ("index.ts", MODULE_CUSTOM_APP_INDEX_TS),
             ("load.ts", MODULE_CUSTOM_APP_LOAD_TS),
-            ("mixin.ts", MODULE_CUSTOM_APP_MIXIN_TS),
+            ("patches.ts", MODULE_CUSTOM_APP_PATCHES_TS),
             ("index.css", MODULE_CUSTOM_APP_CSS),
         ],
         ModuleTemplate::Extension => vec![
             ("metadata.json", MODULE_EXTENSION_METADATA),
             ("index.ts", MODULE_EXTENSION_INDEX_TS),
             ("load.ts", MODULE_EXTENSION_LOAD_TS),
-            ("mixin.ts", MODULE_EXTENSION_MIXIN_TS),
+            ("patches.ts", MODULE_EXTENSION_PATCHES_TS),
             ("index.css", MODULE_EXTENSION_CSS),
+        ],
+        ModuleTemplate::Theme => vec![
+            ("metadata.json", MODULE_THEME_METADATA),
+            ("index.ts", MODULE_THEME_INDEX_TS),
+            ("load.ts", MODULE_THEME_LOAD_TS),
+            ("index.css", MODULE_THEME_CSS),
         ],
     }
 }
 
 fn project_template_files() -> Vec<(&'static str, &'static str)> {
     vec![
-        ("deno.json", PROJECT_DENO_JSON),
-        ("classmap.json", PROJECT_CLASSMAP_JSON),
+        ("package.json", PROJECT_PACKAGE_JSON),
+        ("tsconfig.json", PROJECT_TSCONFIG_JSON),
+        (".oxfmtrc.json", PROJECT_OXFMTRC_JSON),
+        (".oxlintrc.json", PROJECT_OXLINTRC_JSON),
         ("vault.json", PROJECT_VAULT_JSON),
         (".gitignore", PROJECT_GITIGNORE),
         (".editorconfig", PROJECT_EDITORCONFIG),
+        ("creator.json", PROJECT_CREATOR_JSON),
+        ("scripts/creator.ts", PROJECT_CREATOR_TS),
+        ("scripts/modules.ts", PROJECT_MODULES_TS),
         ("scripts/build.ts", PROJECT_BUILD_TS),
         ("scripts/watch.ts", PROJECT_WATCH_TS),
+        ("scripts/dev.ts", PROJECT_DEV_TS),
         ("scripts/enable.ts", PROJECT_ENABLE_TS),
         ("scripts/release.ts", PROJECT_RELEASE_TS),
     ]
@@ -329,23 +386,35 @@ fn project_template_files() -> Vec<(&'static str, &'static str)> {
 const MODULE_CUSTOM_APP_METADATA: &str = include_str!("../../templates/modules/app/metadata.json");
 const MODULE_CUSTOM_APP_INDEX_TS: &str = include_str!("../../templates/modules/app/index.ts");
 const MODULE_CUSTOM_APP_LOAD_TS: &str = include_str!("../../templates/modules/app/load.ts");
-const MODULE_CUSTOM_APP_MIXIN_TS: &str = include_str!("../../templates/modules/app/mixin.ts");
+const MODULE_CUSTOM_APP_PATCHES_TS: &str = include_str!("../../templates/modules/app/patches.ts");
 const MODULE_CUSTOM_APP_CSS: &str = include_str!("../../templates/modules/app/index.css");
 
 const MODULE_EXTENSION_METADATA: &str =
     include_str!("../../templates/modules/extension/metadata.json");
 const MODULE_EXTENSION_INDEX_TS: &str = include_str!("../../templates/modules/extension/index.ts");
 const MODULE_EXTENSION_LOAD_TS: &str = include_str!("../../templates/modules/extension/load.ts");
-const MODULE_EXTENSION_MIXIN_TS: &str = include_str!("../../templates/modules/extension/mixin.ts");
+const MODULE_EXTENSION_PATCHES_TS: &str =
+    include_str!("../../templates/modules/extension/patches.ts");
 const MODULE_EXTENSION_CSS: &str = include_str!("../../templates/modules/extension/index.css");
 
-const PROJECT_DENO_JSON: &str = include_str!("../../templates/deno.json");
-const PROJECT_CLASSMAP_JSON: &str = include_str!("../../templates/classmap.json");
+const MODULE_THEME_METADATA: &str = include_str!("../../templates/modules/theme/metadata.json");
+const MODULE_THEME_INDEX_TS: &str = include_str!("../../templates/modules/theme/index.ts");
+const MODULE_THEME_LOAD_TS: &str = include_str!("../../templates/modules/theme/load.ts");
+const MODULE_THEME_CSS: &str = include_str!("../../templates/modules/theme/index.css");
+
+const PROJECT_PACKAGE_JSON: &str = include_str!("../../templates/package.json");
 const PROJECT_VAULT_JSON: &str = include_str!("../../templates/vault.json");
 const PROJECT_GITIGNORE: &str = include_str!("../../templates/.gitignore");
 const PROJECT_EDITORCONFIG: &str = include_str!("../../templates/.editorconfig");
-const PROJECT_BIOME_JSON: &str = include_str!("../../templates/biome.json");
+const PROJECT_TSCONFIG_JSON: &str = include_str!("../../templates/tsconfig.json");
+const PROJECT_OXFMTRC_JSON: &str = include_str!("../../templates/.oxfmtrc.json");
+const PROJECT_OXLINTRC_JSON: &str = include_str!("../../templates/.oxlintrc.json");
+const PROJECT_CREATOR_JSON: &str = include_str!("../../templates/creator.json");
+const PROJECT_CREATOR_TS: &str = include_str!("../../templates/scripts/creator.ts");
+const PROJECT_MODULES_TS: &str = include_str!("../../templates/scripts/modules.ts");
 const PROJECT_BUILD_TS: &str = include_str!("../../templates/scripts/build.ts");
+
 const PROJECT_WATCH_TS: &str = include_str!("../../templates/scripts/watch.ts");
+const PROJECT_DEV_TS: &str = include_str!("../../templates/scripts/dev.ts");
 const PROJECT_ENABLE_TS: &str = include_str!("../../templates/scripts/enable.ts");
 const PROJECT_RELEASE_TS: &str = include_str!("../../templates/scripts/release.ts");

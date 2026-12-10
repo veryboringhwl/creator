@@ -1,9 +1,7 @@
-import type { ModuleInstance } from "/hooks/module.ts";
-import { createRegistrar } from "/modules/stdlib/mod.ts";
+import { createRegistrar } from "/modules/std/core/index.ts";
 
-export default async function (mod: ModuleInstance) {
-  const registrar = createRegistrar(mod);
+import type { LoadContext } from "/hooks/module.ts";
 
-  registrar.register("route" /* your route component */);
-  registrar.register("settingsSection" /* your settings section */);
+export default async function (context: LoadContext) {
+  const registrar = createRegistrar(context.scope);
 }

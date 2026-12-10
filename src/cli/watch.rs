@@ -10,15 +10,19 @@ use crate::core::{BuildEnvironment, Result};
 #[derive(Debug, Clone)]
 pub struct WatchOpts {
     pub modules: Vec<PathBuf>,
-    pub classmap: PathBuf,
     pub debounce: u64,
     pub dev: bool,
     pub source_map: bool,
+    pub react_compiler: bool,
 }
 
 pub fn run(opts: WatchOpts) -> Result<()> {
-    let env = Arc::new(BuildEnvironment::current(opts.dev, opts.source_map));
-    let workspace = Workspace::from_modules(&opts.modules, &opts.classmap, env)?;
+    let env = Arc::new(BuildEnvironment::current(
+        opts.dev,
+        opts.source_map,
+        opts.react_compiler,
+    ));
+    let workspace = Workspace::from_modules(&opts.modules, env)?;
 
     let started = Instant::now();
     let outcome = workspace.build_all()?;
@@ -38,5 +42,5 @@ pub fn run(opts: WatchOpts) -> Result<()> {
         format!("ready — watching for changes ({:.2?})", started.elapsed()).dimmed(),
     );
 
-    workspace.watch(Duration::from_millis(opts.debounce))
+    workspace.watch(Duration::from_millis(opts.debounce), &outcome)
 }

@@ -1,14 +1,13 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use crate::core::{BuildEnvironment, Mapping, Metadata};
+use crate::core::{BuildEnvironment, Metadata};
 
 #[derive(Debug, Clone)]
 pub struct Plan {
     pub metadata: Metadata,
     pub source_dir: PathBuf,
     pub output_dir: PathBuf,
-    pub classmap: Arc<Mapping>,
     pub env: Arc<BuildEnvironment>,
 }
 

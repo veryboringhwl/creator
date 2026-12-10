@@ -1,0 +1,17 @@
+{
+  "name": "creator",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "fmt": "oxfmt -c .oxfmtrc.json",
+    "lint": "oxlint -c .oxlintrc.json",
+    "check": "tsc --noEmit && cd jsr && bun check"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.11",
+    "oxfmt": "^0.80.0",
+    "oxlint": "^1.95.0",
+    "typescript": "^7.0.2"
+  },
+  "packageManager": "bun@1.4.4"
+}

@@ -1,27 +1,37 @@
+use std::path::Path;
+
 use base64::Engine;
-use oxc::allocator::{Allocator, FromIn};
-use oxc::ast::AstBuilder;
+use oxc::allocator::Allocator;
 use oxc::ast::ast::{
-    ExportAllDeclaration, ExportNamedDeclaration, Expression, ImportDeclaration, MemberExpression, Str
+    ExportAllDeclaration, ExportFromDeclaration, ExportNamedDeclaration, Expression, ImportDeclaration
 };
 use oxc::ast_visit::{VisitMut, walk_mut};
 use oxc::codegen::{Codegen, CodegenOptions};
 use oxc::parser::Parser;
 use oxc::semantic::SemanticBuilder;
-use oxc::span::{GetSpan, SourceType};
+use oxc::span::SourceType;
+use oxc::str::JSStr;
 use oxc::transformer::{JsxOptions, JsxRuntime, TransformOptions, Transformer, TypeScriptOptions};
 
 use crate::build::SourceNode;
-use crate::core::{Error, Mapping, Result};
+use crate::core::{Error, Result, util};
+use crate::transpile::lint::{LintIssue, lint_patches};
+use crate::transpile::react_compiler::ReactCompiler;
 use crate::transpile::{Transpile, TranspileContext, TranspileOutput};
 
 pub struct JsTranspiler {
-    classmap: Mapping,
     ext_rules: Vec<(regex::Regex, &'static str)>,
+    react_compiler: ReactCompiler,
+}
+
+impl Default for JsTranspiler {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 impl JsTranspiler {
-    pub fn new(classmap: Mapping) -> Self {
+    pub fn new() -> Self {
         let ext_rules: Vec<(regex::Regex, &'static str)> = [
             (r"\.tsx?(\?.*)?$", ".js$1"),
             (r"\.mjs(\?.*)?$", ".js$1"),
@@ -33,8 +43,25 @@ impl JsTranspiler {
         .collect();
 
         Self {
-            classmap,
             ext_rules,
+            react_compiler: ReactCompiler::new(),
+        }
+    }
+
+    fn lint(&self, node: &SourceNode) -> Result<()> {
+        let issues: Vec<LintIssue> = lint_patches(&node.content);
+        if issues.is_empty() {
+            Ok(())
+        } else {
+            let detail = issues
+                .iter()
+                .map(ToString::to_string)
+                .collect::<Vec<_>>()
+                .join("; ");
+            Err(Error::transpile(
+                node.path.clone(),
+                format!("patch lint failed: {detail}"),
+            ))
         }
     }
 
@@ -58,18 +85,26 @@ impl JsTranspiler {
             return None;
         }
 
-        if specifier == "/modules/stdlib/src/expose/jsx-runtime" || specifier == "react/jsx-runtime"
-        {
-            return Some("/modules/stdlib/src/expose/jsx-runtime.js".to_string());
+        let specifier = match specifier.find("?h=") {
+            Some(index) => &specifier[..index],
+            None => specifier,
+        };
+
+        if let Some(base) = std_runtime_base(specifier) {
+            return Some(
+                self.version_module(base, "std", ctx)
+                    .unwrap_or_else(|| base.to_string()),
+            );
         }
 
-        if ctx.env.dev
-            && (specifier.starts_with("./")
-                || specifier.starts_with("../")
-                || specifier.starts_with('/'))
+        if specifier.starts_with("./") || specifier.starts_with("../") {
+            return Some(format!("{specifier}?h={}", ctx.timestamp));
+        }
+
+        if let Some(module_name) = extract_module_name(specifier)
+            && let Some(versioned) = self.version_module(specifier, module_name, ctx)
         {
-            let ts = self.resolve_timestamp(specifier, ctx);
-            return Some(format!("{specifier}?t={ts}"));
+            return Some(versioned);
         }
 
         if let Some(rewritten) = self.rewrite_extension(specifier) {
@@ -79,16 +114,19 @@ impl JsTranspiler {
         None
     }
 
-    fn resolve_timestamp(&self, specifier: &str, ctx: &TranspileContext) -> u128 {
-        if specifier.starts_with("./") || specifier.starts_with("../") {
-            return ctx.timestamp;
-        }
-        if let Some(module_name) = extract_module_name(specifier)
-            && let Some(ts) = ctx.resolve_dep_timestamp(module_name)
-        {
-            return ts;
-        }
-        ctx.timestamp
+    fn version_module(
+        &self,
+        specifier: &str,
+        module_name: &str,
+        ctx: &TranspileContext,
+    ) -> Option<String> {
+        let timestamp = if module_name == ctx.module_name {
+            ctx.timestamp
+        } else {
+            ctx.resolve_dep_timestamp(module_name)?
+        };
+
+        Some(format!("{specifier}?h={timestamp}"))
     }
 
     fn parse<'a>(
@@ -96,11 +134,12 @@ impl JsTranspiler {
         allocator: &'a Allocator,
         source: &'a str,
         source_type: SourceType,
+        path: &Path,
     ) -> Result<oxc::ast::ast::Program<'a>> {
         let parser_ret = Parser::new(allocator, source, source_type).parse();
         if !parser_ret.diagnostics.is_empty() {
             return Err(Error::parse(
-                "<js>",
+                path,
                 format!("oxc parser errors: {:?}", parser_ret.diagnostics),
             ));
         }
@@ -108,9 +147,15 @@ impl JsTranspiler {
     }
 
     fn transpile_tsx(&self, node: &SourceNode, ctx: &TranspileContext) -> Result<TranspileOutput> {
+        self.lint(node)?;
         let allocator = Allocator::default();
         let source_type = SourceType::tsx();
-        let mut program = self.parse(&allocator, &node.content, source_type)?;
+        let mut program = self.parse(&allocator, &node.content, source_type, &node.path)?;
+
+        if ctx.env.react_compiler {
+            self.react_compiler
+                .compile(&mut program, &allocator, &node.path, &node.content)?;
+        }
 
         let semantic_ret = SemanticBuilder::new()
             .with_check_syntax_error(true)
@@ -134,7 +179,7 @@ impl JsTranspiler {
             },
             jsx: JsxOptions {
                 runtime: JsxRuntime::Automatic,
-                import_source: Some("/modules/stdlib/src/expose".into()),
+                import_source: Some("/modules/std/libs".into()),
                 ..JsxOptions::default()
             },
             ..TransformOptions::default()
@@ -153,9 +198,6 @@ impl JsTranspiler {
             SpecifierRewriter::new(&allocator, |spec| self.rewrite_specifier(spec, ctx));
         ts_rewriter.visit_program(&mut program);
 
-        let mut map_rewriter = MapExpressionReplacer::new(&allocator, &self.classmap);
-        map_rewriter.visit_program(&mut program);
-
         let codegen_opts = if ctx.env.source_map {
             CodegenOptions {
                 source_map_path: Some(node.path.clone()),
@@ -166,6 +208,7 @@ impl JsTranspiler {
         };
         let codegen_ret = Codegen::new().with_options(codegen_opts).build(&program);
         let mut code = codegen_ret.code;
+        reject_unresolved_imports(&code, &node.path, ctx.env.dev)?;
         let mut source_map = None;
 
         if let Some(map) = codegen_ret.map {
@@ -197,20 +240,24 @@ impl JsTranspiler {
         node: &SourceNode,
         ctx: &TranspileContext,
     ) -> Result<TranspileOutput> {
+        self.lint(node)?;
         let allocator = Allocator::default();
         let source_type = SourceType::mjs();
-        let mut program = self.parse(&allocator, &node.content, source_type)?;
+        let mut program = self.parse(&allocator, &node.content, source_type, &node.path)?;
+
+        if ctx.env.react_compiler {
+            self.react_compiler
+                .compile(&mut program, &allocator, &node.path, &node.content)?;
+        }
 
         let mut rewriter =
             SpecifierRewriter::new(&allocator, |spec| self.rewrite_specifier(spec, ctx));
         rewriter.visit_program(&mut program);
 
-        let mut map_rewriter = MapExpressionReplacer::new(&allocator, &self.classmap);
-        map_rewriter.visit_program(&mut program);
-
         let codegen_ret = Codegen::new()
             .with_options(CodegenOptions::default())
             .build(&program);
+        reject_unresolved_imports(&codegen_ret.code, &node.path, ctx.env.dev)?;
         Ok(TranspileOutput {
             code: codegen_ret.code,
             source_map: None,
@@ -239,8 +286,66 @@ impl Transpile for JsTranspiler {
     }
 }
 
+const JSX_RUNTIME: &str = "/modules/std/libs/jsx-runtime.js";
+const REACT_COMPILER_RUNTIME: &str = "/modules/std/libs/reactCompilerRuntime.js";
+
+fn std_runtime_base(specifier: &str) -> Option<&'static str> {
+    match specifier {
+        "/modules/std/libs/jsx-runtime" | "react/jsx-runtime" => Some(JSX_RUNTIME),
+        "react-compiler-runtime" => Some(REACT_COMPILER_RUNTIME),
+        _ => None,
+    }
+}
+
 fn is_remote(specifier: &str) -> bool {
-    specifier.starts_with("http://") || specifier.starts_with("https://")
+    specifier.starts_with("http://")
+        || specifier.starts_with("https://")
+        || specifier.starts_with("data:")
+        || specifier.starts_with("blob:")
+}
+
+fn is_resolved(specifier: &str) -> bool {
+    is_remote(specifier)
+        || specifier.starts_with("./")
+        || specifier.starts_with("../")
+        || specifier.starts_with('/')
+}
+
+fn reject_unresolved_imports(code: &str, path: &Path, allow_remote: bool) -> Result<()> {
+    let pattern =
+        regex::Regex::new(r#"(?m)(?:\bfrom\s*|\bimport\s*\(\s*|\bimport\s*)(?:["'])([^"']+)["']"#)
+            .expect("valid import regex");
+
+    for capture in pattern.captures_iter(code) {
+        let Some(specifier) = capture.get(1) else {
+            continue;
+        };
+        let value = specifier.as_str();
+        if is_remote(value) && !allow_remote {
+            return Err(Error::transpile(
+                path.to_path_buf(),
+                format!(
+                    "remote import '{}' is not allowed in a release build; vendor it or use a relative file",
+                    value
+                ),
+            ));
+        }
+
+        if is_resolved(value) {
+            continue;
+        }
+
+        return Err(Error::transpile(
+            path.to_path_buf(),
+            format!(
+                "unresolved import '{}' at line {}: no node_modules resolution is available. Use a relative file under the module, a /modules/... path, or an https URL",
+                value,
+                util::line_column(code, capture.get(0).map_or(0, |m| m.start())).0
+            ),
+        ));
+    }
+
+    Ok(())
 }
 
 fn extract_module_name(specifier: &str) -> Option<&str> {
@@ -261,24 +366,32 @@ impl<'a, F: Fn(&str) -> Option<String>> SpecifierRewriter<'a, F> {
 
 impl<'a, F: Fn(&str) -> Option<String>> VisitMut<'a> for SpecifierRewriter<'a, F> {
     fn visit_import_declaration(&mut self, it: &mut ImportDeclaration<'a>) {
-        if let Some(remapped) = (self.rewrite)(it.source.value.as_str()) {
-            it.source.value = self.allocator.alloc_str(&remapped).into();
+        if let Some(value) = it.source.value.as_str()
+            && let Some(remapped) = (self.rewrite)(value)
+        {
+            it.source.value = JSStr::from_str_in(&remapped, &self.allocator);
         }
         walk_mut::walk_import_declaration(self, it);
     }
 
     fn visit_export_named_declaration(&mut self, it: &mut ExportNamedDeclaration<'a>) {
-        if let Some(source) = it.source.as_mut()
-            && let Some(remapped) = (self.rewrite)(source.value.as_str())
-        {
-            source.value = self.allocator.alloc_str(&remapped).into();
-        }
         walk_mut::walk_export_named_declaration(self, it);
     }
 
+    fn visit_export_from_declaration(&mut self, it: &mut ExportFromDeclaration<'a>) {
+        if let Some(value) = it.source.value.as_str()
+            && let Some(remapped) = (self.rewrite)(value)
+        {
+            it.source.value = JSStr::from_str_in(&remapped, &self.allocator);
+        }
+        walk_mut::walk_export_from_declaration(self, it);
+    }
+
     fn visit_export_all_declaration(&mut self, it: &mut ExportAllDeclaration<'a>) {
-        if let Some(remapped) = (self.rewrite)(it.source.value.as_str()) {
-            it.source.value = self.allocator.alloc_str(&remapped).into();
+        if let Some(value) = it.source.value.as_str()
+            && let Some(remapped) = (self.rewrite)(value)
+        {
+            it.source.value = JSStr::from_str_in(&remapped, &self.allocator);
         }
         walk_mut::walk_export_all_declaration(self, it);
     }
@@ -286,115 +399,11 @@ impl<'a, F: Fn(&str) -> Option<String>> VisitMut<'a> for SpecifierRewriter<'a, F
     fn visit_expression(&mut self, it: &mut Expression<'a>) {
         if let Expression::ImportExpression(import_expr) = it
             && let Expression::StringLiteral(s) = &mut import_expr.source
-            && let Some(remapped) = (self.rewrite)(s.value.as_str())
+            && let Some(value) = s.value.as_str()
+            && let Some(remapped) = (self.rewrite)(value)
         {
-            s.value = self.allocator.alloc_str(&remapped).into();
+            s.value = JSStr::from_str_in(&remapped, &self.allocator);
         }
         walk_mut::walk_expression(self, it);
-    }
-}
-
-struct MapExpressionReplacer<'a, 'b> {
-    allocator: &'a Allocator,
-    mapping: &'b Mapping,
-}
-
-impl<'a, 'b> MapExpressionReplacer<'a, 'b> {
-    fn new(allocator: &'a Allocator, mapping: &'b Mapping) -> Self {
-        Self { allocator, mapping }
-    }
-}
-
-impl<'a, 'b> VisitMut<'a> for MapExpressionReplacer<'a, 'b> {
-    fn visit_expression(&mut self, expr: &mut Expression<'a>) {
-        if let Some(me) = expr.as_member_expression()
-            && let Some(leaf) = resolve_map_chain(me, self.mapping)
-        {
-            let span = me.span();
-            let ast = AstBuilder::new(self.allocator);
-            *expr = Expression::new_string_literal(
-                span,
-                Str::from_in(leaf.as_str(), self.allocator),
-                None,
-                &ast,
-            );
-            return;
-        }
-        walk_mut::walk_expression(self, expr);
-    }
-}
-
-fn resolve_map_chain(expr: &MemberExpression<'_>, mapping: &Mapping) -> Option<String> {
-    let mut segments: Vec<String> = Vec::new();
-
-    let outermost = expr.static_property_name()?;
-    segments.push(outermost.to_string());
-
-    let mut current: &Expression<'_> = expr.object();
-    while let Some(inner) = current.as_member_expression() {
-        let prop = inner.static_property_name()?;
-        segments.push(prop.to_string());
-        current = inner.object();
-    }
-
-    if !matches!(current, Expression::Identifier(boxed) if boxed.name.as_str() == "MAP") {
-        return None;
-    }
-
-    segments.reverse();
-    let path: Vec<&str> = segments.iter().map(String::as_str).collect();
-    mapping.resolve(&path).ok().map(str::to_string)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn sample() -> Mapping {
-        let json = r#"{ "main": { "topbar": { "wrapper": "X1" } } }"#;
-        serde_json::from_str(json).unwrap()
-    }
-
-    #[test]
-    fn resolve_map_chain_simple() {
-        let m = sample();
-        let allocator = Allocator::default();
-        let source = "const x = MAP.main.topbar.wrapper;";
-        let mut program = Parser::new(&allocator, source, SourceType::mjs())
-            .parse()
-            .program;
-        let mut rewriter = MapExpressionReplacer::new(&allocator, &m);
-        rewriter.visit_program(&mut program);
-        let codegen = Codegen::new().build(&program);
-        assert!(codegen.code.contains("\"X1\""), "got: {}", codegen.code);
-        assert!(!codegen.code.contains("MAP"), "got: {}", codegen.code);
-    }
-
-    #[test]
-    fn resolve_map_chain_unknown_preserved() {
-        let m = sample();
-        let allocator = Allocator::default();
-        let source = "const x = MAP.main.nope;";
-        let mut program = Parser::new(&allocator, source, SourceType::mjs())
-            .parse()
-            .program;
-        let mut rewriter = MapExpressionReplacer::new(&allocator, &m);
-        rewriter.visit_program(&mut program);
-        let codegen = Codegen::new().build(&program);
-        assert!(codegen.code.contains("MAP"), "got: {}", codegen.code);
-    }
-
-    #[test]
-    fn resolve_map_chain_inside_string_literal_preserved() {
-        let m = sample();
-        let allocator = Allocator::default();
-        let source = "const x = \"MAP.main.topbar.wrapper\";";
-        let mut program = Parser::new(&allocator, source, SourceType::mjs())
-            .parse()
-            .program;
-        let mut rewriter = MapExpressionReplacer::new(&allocator, &m);
-        rewriter.visit_program(&mut program);
-        let codegen = Codegen::new().build(&program);
-        assert!(codegen.code.contains("\"MAP.main.topbar.wrapper\""));
     }
 }

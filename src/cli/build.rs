@@ -4,8 +4,8 @@ use std::time::{Duration, Instant};
 
 use owo_colors::OwoColorize;
 
-use crate::build::{Builder, DriverOptions, WatchOptions, Workspace, watch};
-use crate::core::{BuildEnvironment, Error, Metadata, Plan, Result, classmap, util};
+use crate::build::{Builder, WatchOptions, Workspace, watch};
+use crate::core::{BuildEnvironment, Error, Metadata, Plan, Result, util};
 
 #[derive(Debug, Clone)]
 pub struct BuildOpts {
@@ -13,11 +13,11 @@ pub struct BuildOpts {
     pub input_dir: Option<PathBuf>,
     pub output_dir: Option<PathBuf>,
     pub modules: Option<Vec<PathBuf>>,
-    pub classmap: PathBuf,
     pub watch: bool,
     pub debounce: u64,
     pub dev: bool,
     pub source_map: bool,
+    pub react_compiler: bool,
 }
 
 pub fn run(opts: BuildOpts) -> Result<()> {
@@ -29,8 +29,12 @@ pub fn run(opts: BuildOpts) -> Result<()> {
 }
 
 fn run_workspace(module_dirs: &[PathBuf], opts: &BuildOpts) -> Result<()> {
-    let env = Arc::new(BuildEnvironment::current(opts.dev, opts.source_map));
-    let workspace = Workspace::from_modules(module_dirs, &opts.classmap, env)?;
+    let env = Arc::new(BuildEnvironment::current(
+        opts.dev,
+        opts.source_map,
+        opts.react_compiler,
+    ));
+    let workspace = Workspace::from_modules(module_dirs, env)?;
 
     let started = Instant::now();
     let outcome = workspace.build_all()?;
@@ -62,7 +66,7 @@ fn run_workspace(module_dirs: &[PathBuf], opts: &BuildOpts) -> Result<()> {
     );
 
     if opts.watch {
-        workspace.watch(Duration::from_millis(opts.debounce))?;
+        workspace.watch(Duration::from_millis(opts.debounce), &outcome)?;
     }
     Ok(())
 }
@@ -78,25 +82,28 @@ fn run_single(opts: &BuildOpts) -> Result<()> {
 
     let metadata_path = input_dir.join("metadata.json");
     let metadata: Metadata = util::read_json(&metadata_path)?;
+    metadata.validate(input_dir)?;
 
     let identifier = opts.module.clone().unwrap_or_else(|| metadata.name.clone());
 
-    let mapping: classmap::Mapping = util::read_json(&opts.classmap)?;
-
-    let env = Arc::new(BuildEnvironment::current(opts.dev, opts.source_map));
+    let env = Arc::new(BuildEnvironment::current(
+        opts.dev,
+        opts.source_map,
+        opts.react_compiler,
+    ));
     let plan = Plan {
-        metadata,
+        metadata: metadata.clone(),
         source_dir: input_dir.clone(),
         output_dir: output_dir.clone(),
-        classmap: Arc::new(mapping),
         env,
     };
 
-    let builder = Builder::with_options(plan, DriverOptions::default())?;
+    let builder = Builder::new(plan)?;
     let started = Instant::now();
     let outcome = builder
         .run()
         .map_err(|e| Error::Release(format!("build {identifier}: {e:#}")))?;
+    metadata.validate_entries(output_dir)?;
     println!(
         "{} {} {}",
         "✔".green().bold(),
@@ -116,6 +123,7 @@ fn run_single(opts: &BuildOpts) -> Result<()> {
                 debounce: Duration::from_millis(opts.debounce),
                 module: Some(identifier),
             },
+            &outcome,
         )?;
     }
     Ok(())

@@ -3,7 +3,6 @@ use std::path::PathBuf;
 use thiserror::Error;
 
 use crate::build::NodeId;
-use crate::core::ResolveError;
 
 pub type Result<T> = std::result::Result<T, Error>;
 
@@ -22,9 +21,6 @@ pub enum Error {
     #[error("failed to parse metadata at {path}: {message}")]
     Metadata { path: PathBuf, message: String },
 
-    #[error("classmap resolve error: {0}")]
-    Classmap(#[from] ResolveError),
-
     #[error("invalid module identifier: {0}")]
     InvalidIdentifier(String),
 
@@ -39,9 +35,6 @@ pub enum Error {
 
     #[error("node {0:?} not found in graph")]
     UnknownNode(NodeId),
-
-    #[error("classmap fetch failed: {0}")]
-    ClassmapFetch(String),
 
     #[error("scaffold error: {0}")]
     Scaffold(String),
@@ -83,10 +76,6 @@ impl Error {
             path: path.into(),
             message: message.into(),
         }
-    }
-
-    pub fn classmap_fetch(message: impl Into<String>) -> Self {
-        Self::ClassmapFetch(message.into())
     }
 }
 

@@ -73,7 +73,6 @@ pub enum SourceKind {
     Jsx,
     Mjs,
     Mts,
-    Scss,
     Css,
     Other,
 }
@@ -87,7 +86,7 @@ impl SourceKind {
     }
 
     pub fn is_css_like(self) -> bool {
-        matches!(self, Self::Scss | Self::Css)
+        matches!(self, Self::Css)
     }
 
     pub fn from_path(path: &Path) -> Self {
@@ -98,9 +97,15 @@ impl SourceKind {
             "jsx" => Self::Jsx,
             "mjs" => Self::Mjs,
             "mts" => Self::Mts,
-            "scss" => Self::Scss,
             "css" => Self::Css,
             _ => Self::Other,
+        }
+    }
+
+    pub fn output_extension(self) -> Option<&'static str> {
+        match self {
+            Self::Js | Self::Ts | Self::Tsx | Self::Jsx | Self::Mjs | Self::Mts => Some("js"),
+            Self::Css | Self::Other => None,
         }
     }
 }
@@ -127,7 +132,7 @@ impl SourceNode {
 
 #[derive(Clone, Debug, Default)]
 pub struct BuildGraph {
-    nodes: Vec<SourceNode>,
+    nodes: Vec<Option<SourceNode>>,
     by_path: HashMap<PathBuf, NodeId>,
 }
 
@@ -136,28 +141,33 @@ impl BuildGraph {
         Self::default()
     }
 
-    pub fn nodes(&self) -> &[SourceNode] {
-        &self.nodes
+    pub fn ids(&self) -> impl Iterator<Item = NodeId> + '_ {
+        self.nodes
+            .iter()
+            .enumerate()
+            .filter_map(|(index, node)| node.as_ref().map(|_| NodeId(index as u32)))
+    }
+
+    pub fn iter(&self) -> impl Iterator<Item = &SourceNode> {
+        self.nodes.iter().flatten()
     }
 
     pub fn node(&self, id: NodeId) -> Result<&SourceNode> {
         self.nodes
             .get(id.raw() as usize)
+            .and_then(Option::as_ref)
             .ok_or(Error::UnknownNode(id))
     }
 
     pub fn node_mut(&mut self, id: NodeId) -> Result<&mut SourceNode> {
         self.nodes
             .get_mut(id.raw() as usize)
+            .and_then(Option::as_mut)
             .ok_or(Error::UnknownNode(id))
     }
 
     pub fn lookup(&self, path: &Path) -> Option<NodeId> {
         self.by_path.get(path).copied()
-    }
-
-    pub fn iter(&self) -> impl Iterator<Item = &SourceNode> {
-        self.nodes.iter()
     }
 
     pub fn insert(&mut self, mut node: SourceNode) -> Result<NodeId> {
@@ -167,24 +177,28 @@ impl BuildGraph {
                 node.path.display()
             )));
         }
+
         let id = NodeId(self.nodes.len() as u32);
         node.id = id;
         self.by_path.insert(node.path.clone(), id);
-        self.nodes.push(node);
+        self.nodes.push(Some(node));
         Ok(id)
     }
 
     pub fn remove(&mut self, id: NodeId) -> Option<SourceNode> {
-        let node = self.nodes.get(id.raw() as usize)?;
+        let node = self.nodes.get_mut(id.raw() as usize)?.take()?;
         self.by_path.remove(&node.path);
-        Some(self.nodes.remove(id.raw() as usize))
+        Some(node)
     }
 
     pub fn replace(&mut self, id: NodeId, mut node: SourceNode) -> Result<()> {
+        let index = id.raw() as usize;
         let slot = self
             .nodes
-            .get(id.raw() as usize)
+            .get_mut(index)
+            .and_then(Option::as_mut)
             .ok_or(Error::UnknownNode(id))?;
+
         if slot.path != node.path {
             return Err(Error::Plan(format!(
                 "replace at {id:?} would change path from {} to {}",
@@ -192,8 +206,9 @@ impl BuildGraph {
                 node.path.display()
             )));
         }
+
         node.id = id;
-        self.nodes[id.raw() as usize] = node;
+        *slot = node;
         Ok(())
     }
 
@@ -224,36 +239,11 @@ impl BuildGraph {
     }
 
     fn read_and_insert(&mut self, root: &Path, path: &Path) -> Result<NodeId> {
-        let content = std::fs::read_to_string(path).map_err(|source| Error::io(path, source))?;
-        let content_hash = ContentHash::from_bytes(content.as_bytes());
-        let kind = SourceKind::from_path(path);
-        let rel_path = path.strip_prefix(root).unwrap_or(path).to_path_buf();
-        self.insert(SourceNode {
-            id: NodeId(0),
-            path: path.to_path_buf(),
-            rel_path,
-            kind,
-            content_hash,
-            content,
-        })
+        self.insert(crate::build::source::node_from_path(root, path)?)
     }
 
     fn read_and_replace(&mut self, root: &Path, id: NodeId, path: &Path) -> Result<()> {
-        let content = std::fs::read_to_string(path).map_err(|source| Error::io(path, source))?;
-        let content_hash = ContentHash::from_bytes(content.as_bytes());
-        let kind = SourceKind::from_path(path);
-        let rel_path = path.strip_prefix(root).unwrap_or(path).to_path_buf();
-        self.replace(
-            id,
-            SourceNode {
-                id: NodeId(0),
-                path: path.to_path_buf(),
-                rel_path,
-                kind,
-                content_hash,
-                content,
-            },
-        )
+        self.replace(id, crate::build::source::node_from_path(root, path)?)
     }
 }
 

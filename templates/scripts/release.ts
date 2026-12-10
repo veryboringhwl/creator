@@ -1,46 +1,26 @@
-import { existsSync } from "node:fs";
-import { resolve } from "node:path";
+import { spawnSync } from "node:child_process";
 
-const args = Deno.args;
-const dirs = args.length > 0 ? args : ["modules"];
-const absDirs = dirs.map((d) => resolve(d)).filter((d) => existsSync(`${d}/metadata.json`));
+import { creatorBin } from "./creator.ts";
+import { moduleDirs } from "./modules.ts";
 
-if (absDirs.length === 0) {
-  console.error("no modules with metadata.json found in:", dirs);
-  Deno.exit(1);
+const dirs = moduleDirs(process.argv.slice(2));
+if (dirs.length === 0) {
+  console.error("no modules with metadata.json found under modules/");
+  process.exit(1);
 }
 
-const url = await resolveClassmapUrl();
-const exit = await run("creator", [
+const creatorArgs = [
   "release",
-  ...absDirs.flatMap((d) => ["-i", d]),
-  "--classmap-url",
-  url,
+  ...dirs.flatMap((dir) => ["-i", dir]),
   "--output-dir",
   "dist",
-]);
-Deno.exit(exit);
+  "--catalog",
+  process.env["MODULES_CATALOG"] ?? "vault.json",
+  "--react-compiler"
+];
 
-async function resolveClassmapUrl(): Promise<string> {
-  const fromEnv = Deno.env.get("CREATOR_CLASSMAP_URL");
-  if (fromEnv) return fromEnv.trim();
-  try {
-    const text = await Deno.readTextFile("classmap.url");
-    const trimmed = text.trim();
-    if (trimmed) return trimmed;
-  } catch (err) {
-    if (!(err instanceof Deno.errors.NotFound)) throw err;
-  }
-  console.error("No classmap URL. Set CREATOR_CLASSMAP_URL or create classmap.url.");
-  Deno.exit(1);
-}
+const downloadBase = process.env["MODULES_DOWNLOAD_BASE"];
+if (downloadBase) creatorArgs.push("--download-base-url", downloadBase);
 
-async function run(command: string, args: string[]): Promise<number> {
-  const cmd = new Deno.Command(command, {
-    args,
-    stdout: "inherit",
-    stderr: "inherit",
-  });
-  const { code } = await cmd.output();
-  return code;
-}
+const result = spawnSync(creatorBin(), creatorArgs, { stdio: "inherit" });
+process.exit(result.status ?? 1);

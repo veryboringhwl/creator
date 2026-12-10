@@ -6,17 +6,23 @@ use crate::release::{self, ReleaseSpec};
 #[derive(Debug, Clone)]
 pub struct ReleaseOpts {
     pub inputs: Vec<PathBuf>,
-    pub classmap_url: String,
     pub output_dir: PathBuf,
+    pub catalog: Option<PathBuf>,
     pub dev: bool,
+    pub react_compiler: bool,
+    pub download_base_url: Option<String>,
+    pub recommended: Vec<String>,
 }
 
 pub fn run(opts: ReleaseOpts) -> Result<()> {
     let manifest = release::run(ReleaseSpec {
         inputs: opts.inputs,
-        classmap_url: opts.classmap_url,
-        output_dir: opts.output_dir,
+        output_dir: opts.output_dir.clone(),
+        catalog: opts.catalog,
         dev: opts.dev,
+        react_compiler: opts.react_compiler,
+        download_base_url: opts.download_base_url,
+        recommended: opts.recommended,
     })?;
 
     for entry in &manifest.artifacts {
@@ -25,7 +31,7 @@ pub fn run(opts: ReleaseOpts) -> Result<()> {
     for entry in &manifest.failed {
         eprintln!("  FAILED {}: {}", entry.dir, entry.error);
     }
-    let manifest_path = std::path::Path::new("dist").join("release-manifest.json");
+    let manifest_path = opts.output_dir.join("release-manifest.json");
     let manifest_json = serde_json::to_string_pretty(&manifest)
         .map_err(|e| Error::Scaffold(format!("serialize manifest: {e}")))?;
     util::write_text(&manifest_path, &manifest_json)?;
@@ -36,5 +42,17 @@ pub fn run(opts: ReleaseOpts) -> Result<()> {
         manifest.failed.len(),
         manifest_path.display()
     );
+
+    if let Some(vault) = &manifest.vault {
+        println!("vault written to {vault}");
+    }
+
+    if !manifest.failed.is_empty() {
+        return Err(Error::Release(format!(
+            "{} module(s) failed",
+            manifest.failed.len()
+        )));
+    }
+
     Ok(())
 }
