@@ -10,7 +10,7 @@ use walkdir::WalkDir;
 use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, ZipWriter};
 
-use crate::build::{Builder, BuilderOutcome};
+use crate::build::{Builder, BuilderOutcome, Workspace};
 use crate::core::env::BuildEnvironment;
 use crate::core::metadata::Metadata;
 use crate::core::{Error, Plan, Result, util};
@@ -58,6 +58,12 @@ pub fn run(spec: ReleaseSpec) -> Result<ReleaseManifest> {
         spec.inputs
     };
 
+    let env = Arc::new(BuildEnvironment::current(
+        spec.dev,
+        false,
+        spec.react_compiler,
+    ));
+    Workspace::from_modules(&inputs, env)?.build_all()?;
     let results: Vec<(PathBuf, Result<ArtifactEntry>)> = inputs
         .par_iter()
         .map(|input| {
@@ -78,20 +84,23 @@ pub fn run(spec: ReleaseSpec) -> Result<ReleaseManifest> {
         }
     }
 
-    let vault = spec.download_base_url.as_deref().map(|base| {
-        write_vault(
-            &spec.output_dir,
-            &artifacts,
-            base,
-            &spec.recommended,
-            spec.catalog.as_deref(),
-        )
-        .map(|path| path.display().to_string())
-    });
-    let vault = match vault {
-        Some(Ok(path)) => Some(path),
-        Some(Err(error)) => return Err(error),
-        None => None,
+    let vault = if failed.is_empty() {
+        match spec.download_base_url.as_deref().map(|base| {
+            write_vault(
+                &spec.output_dir,
+                &artifacts,
+                base,
+                &spec.recommended,
+                spec.catalog.as_deref(),
+            )
+            .map(|path| path.display().to_string())
+        }) {
+            Some(Ok(path)) => Some(path),
+            Some(Err(error)) => return Err(error),
+            None => None,
+        }
+    } else {
+        None
     };
 
     Ok(ReleaseManifest {

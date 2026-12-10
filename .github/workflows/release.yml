@@ -8,7 +8,7 @@ on:
         required: true
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   setup:
@@ -70,9 +70,27 @@ jobs:
           $hash = (Get-FileHash -Algorithm SHA256 -Path "${{ matrix.asset }}").Hash.ToLower()
           "$hash  ${{ matrix.asset }}" | Out-File -FilePath "${{ matrix.asset }}.sha256" -Encoding ascii
 
+      - uses: actions/upload-artifact@v7
+        with:
+          name: creator-${{ matrix.asset }}
+          path: |
+            ${{ matrix.asset }}
+            ${{ matrix.asset }}.sha256
+          if-no-files-found: error
+
+  publish:
+    needs: [setup, build]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          path: dist
+          merge-multiple: true
+
       - uses: softprops/action-gh-release@v3
         with:
           tag_name: v${{ needs.setup.outputs.tag }}
-          files: |
-            ${{ matrix.asset }}
-            ${{ matrix.asset }}.sha256
+          files: dist/*
+          fail_on_unmatched_files: true

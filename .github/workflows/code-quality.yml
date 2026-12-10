@@ -15,6 +15,9 @@ jobs:
       - uses: oven-sh/setup-bun@v2
       - name: Install
         run: bun install --frozen-lockfile
+      - name: Install jsr
+        working-directory: jsr
+        run: bun install --frozen-lockfile
       - parallel:
           - name: Check formatting
             run: bun run fmt --check
@@ -33,7 +36,7 @@ jobs:
       - name: Install nightly rustfmt
         run: |
           rustup toolchain install nightly
-          rustup component add rustfmt --toolchain nightly
+          rustup component add rustfmt clippy --toolchain nightly
       - parallel:
           - name: Check formatting
             run: cargo +nightly fmt --check

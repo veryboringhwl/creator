@@ -306,12 +306,13 @@ fn render_project_files(opts: &ProjectOpts) -> Vec<RenderedFile> {
         .map(|path| path.to_string_lossy().to_string())
         .unwrap_or_else(|_| "creator".to_string());
     let creator_bin_json = serde_json::to_string(&creator_bin).expect("creator path is valid JSON");
+    let creator_bin_json_body = &creator_bin_json[1..creator_bin_json.len() - 1];
     let ctx = context! {
         MODULE_NAME => &opts.name,
         AUTHOR => &opts.author,
         DESCRIPTION => &opts.description,
         CREATOR_VERSION => env!("CARGO_PKG_VERSION"),
-        CREATOR_BIN_JSON => creator_bin_json,
+        CREATOR_BIN_JSON_BODY => creator_bin_json_body,
     };
     let files: Vec<(&'static str, String)> = project_template_files()
         .into_iter()
